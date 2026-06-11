@@ -191,6 +191,29 @@ async function postForm(url, data) {
 }
 
 // ---------- search ----------
+async function discoverFormAction() {
+  // Fetch RecAddr.asp and find the form whose fields match BCPA's address search.
+  try {
+    const html = await fetchText(BASE + "/RecAddr.asp");
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    for (const f of doc.querySelectorAll("form")) {
+      const hasField = f.querySelector('[name="Situs_Street_Name"]');
+      if (!hasField) continue;
+      let action = f.getAttribute("action") || "RecAddr.asp";
+      const method = (f.getAttribute("method") || "GET").toUpperCase();
+      if (!action.startsWith("http")) {
+        if (action.startsWith("/")) action = BASE + action;
+        else action = BASE + "/" + action.replace(/^\.?\//,"");
+      }
+      log(`  form discovered: ${method} ${action}`);
+      return {action, method};
+    }
+  } catch (e) {
+    log(`  form discovery failed: ${e.message}`);
+  }
+  return null;
+}
+
 async function searchAddress(addr) {
   const fields = parseAddress(addr);
   log(`  parsed: ${JSON.stringify(fields)}`);
@@ -199,31 +222,43 @@ async function searchAddress(addr) {
     {...fields},
     {...fields, Situs_Street_Type:""},
     {...fields, Situs_Street_Type:"", Situs_Street_Direction:""},
+    {...fields, Situs_Street_Type:"", Situs_Street_Direction:"", Situs_City:""},
   ];
-  const endpoints = [
-    ["POST", BASE + "/RecAddr.asp"],
-    ["GET",  BASE + "/RecAddr.asp"],
-    ["POST", BASE + "/RecSearch.asp"],
-    ["GET",  BASE + "/RecSearch.asp"],
-  ];
+
+  // Try the form's real action first, then fall back to common guesses.
+  const discovered = await discoverFormAction();
+  const endpoints = [];
+  if (discovered) {
+    endpoints.push([discovered.method, discovered.action]);
+    // also try the opposite method as a fallback
+    endpoints.push([discovered.method === "GET" ? "POST" : "GET", discovered.action]);
+  }
+  for (const url of [BASE + "/RecAddr.asp", BASE + "/RecSearch.asp",
+                     BASE + "/RecSearchAddr.asp"]) {
+    endpoints.push(["GET", url]);
+    endpoints.push(["POST", url]);
+  }
+
   for (const v of variants) {
+    // Drop empty values — ASP forms sometimes get confused by them
+    const clean = Object.fromEntries(Object.entries(v).filter(([,x]) => x !== ""));
     for (const [method, url] of endpoints) {
       try {
         let html;
         if (method === "POST") {
-          html = await postForm(url, v);
+          html = await postForm(url, clean);
         } else {
-          const qs = new URLSearchParams(v).toString();
-          html = await fetchText(url + "?" + qs);
+          const qs = new URLSearchParams(clean).toString();
+          html = await fetchText(url + (url.includes("?") ? "&" : "?") + qs);
         }
         if (html.includes("URL_Folio=")) {
           log(`  search hit: ${method} ${url}`);
           return html;
         }
-      } catch (e) { /* try next */ }
+      } catch (e) { /* keep trying */ }
     }
   }
-  throw new Error("Search returned no folios. Check the parsed values above.");
+  throw new Error("Search returned no folios. The proxy may be stripping form data — try a different proxy from the dropdown.");
 }
 
 function extractFoliosFromResults(html) {
