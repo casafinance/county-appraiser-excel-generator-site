@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>BCPA Address Scraper</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  :root {
+    --bg:#0e1116; --fg:#e6edf3; --muted:#8b949e; --card:#161b22;
+    --line:#30363d; --accent:#2f81f7; --ok:#3fb950; --err:#f85149;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+       font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+  .wrap{max-width:1100px;margin:0 auto;padding:24px}
+  h1{margin:0 0 4px;font-size:22px}
+  p.sub{margin:0 0 20px;color:var(--muted)}
+  .card{background:var(--card);border:1px solid var(--line);
+        border-radius:8px;padding:16px;margin-bottom:16px}
+  label{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
+  input,select{width:100%;background:#0d1117;color:var(--fg);
+       border:1px solid var(--line);border-radius:6px;padding:8px 10px;
+       font:inherit}
+  input:focus,select:focus{outline:none;border-color:var(--accent)}
+  .row{display:flex;gap:12px;flex-wrap:wrap}
+  .row > div{flex:1;min-width:200px}
+  button{background:var(--accent);color:#fff;border:0;border-radius:6px;
+         padding:10px 16px;font:inherit;font-weight:600;cursor:pointer}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  button.secondary{background:transparent;border:1px solid var(--line);color:var(--fg)}
+  .actions{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+  pre.log{background:#0d1117;border:1px solid var(--line);border-radius:6px;
+          padding:12px;max-height:200px;overflow:auto;font-size:12px;
+          margin:0;white-space:pre-wrap}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);
+        vertical-align:top;white-space:pre-line}
+  th{background:#0d1117;position:sticky;top:0;color:var(--muted);font-weight:600}
+  tr:hover td{background:#1c2128}
+  .tablewrap{max-height:60vh;overflow:auto;border:1px solid var(--line);
+             border-radius:6px}
+  .ok{color:var(--ok)} .err{color:var(--err)} .muted{color:var(--muted)}
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>BCPA Address Scraper</h1>
+  <p class="sub">Searches bcpa.net by address, scrapes all matching property details, exports CSV.</p>
+
+  <div class="card">
+    <label for="addr">Address</label>
+    <input id="addr" placeholder="e.g. 900 N Ocean Blvd, Pompano Beach"
+           value="900 N Ocean Blvd, Pompano Beach">
+
+    <div class="row" style="margin-top:12px">
+      <div>
+        <label for="proxy">CORS proxy (swap if one stops working)</label>
+        <select id="proxy">
+          <option value="https://corsproxy.io/?url=">corsproxy.io</option>
+          <option value="https://api.allorigins.win/raw?url=">allorigins.win</option>
+          <option value="https://api.codetabs.com/v1/proxy?quest=">codetabs.com</option>
+        </select>
+      </div>
+      <div>
+        <label for="workers">Parallel requests</label>
+        <input id="workers" type="number" min="1" max="20" value="8">
+      </div>
+    </div>
+
+    <div class="actions">
+      <button id="go">Search &amp; scrape</button>
+      <button id="dl" class="secondary" disabled>Download CSV</button>
+      <button id="clear" class="secondary">Clear</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <label>Log</label>
+    <pre id="log" class="log">Ready.</pre>
+  </div>
+
+  <div class="card" id="resultsCard" style="display:none">
+    <label><span id="count">0</span> results</label>
+    <div class="tablewrap">
+      <table id="results">
+        <thead><tr>
+          <th>Folio</th><th>Property Address</th><th>Property Owner</th>
+          <th>Mailing Address</th><th></th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<script>
+// ---------- constants ----------
+const BASE = "https://bcpa.net";
+const DETAIL = u => `${BASE}/RecInfo.asp?URL_Folio=${u}`;
+const FIELDS = ["Property Address","Property Owner","Mailing Address"];
+
+const STREET_TYPES = {
+  ALY:"ALY",ALLEY:"ALY", AVE:"AVE",AV:"AVE",AVENUE:"AVE",
+  BND:"BND",BEND:"BND", BLVD:"BLVD",BOULEVARD:"BLVD",BOUL:"BLVD",
+  CSWY:"CSWY",CAUSEWAY:"CSWY", CIR:"CIR",CIRCLE:"CIR",
+  CT:"CT",COURT:"CT", CV:"CV",COVE:"CV", CRES:"CRES",CRESCENT:"CRES",
+  DR:"DR",DRIVE:"DR", EXT:"EXT",EXTENSION:"EXT",
+  HWY:"HWY",HIGHWAY:"HWY", HOLW:"HOLW",HOLLOW:"HOLW",
+  ISLE:"ISLE", LNDG:"LNDG",LANDING:"LNDG", LN:"LN",LANE:"LN",
+  MNR:"MNR",MANOR:"MNR", MILE:"MILE", PARK:"PARK",
+  PKWY:"PKWY",PARKWAY:"PKWY", PASS:"PASS", PATH:"PATH",
+  PL:"PL",PLACE:"PL", PT:"PT",POINT:"PT", RD:"RD",ROAD:"RD",
+  ROW:"ROW", RUN:"RUN", SQ:"SQ",SQUARE:"SQ",
+  ST:"ST",STREET:"ST", TER:"TER",TERRACE:"TER",TERR:"TER",
+  TWP:"TWP",TOWNSHIP:"TWP", TRCE:"TRCE",TRACE:"TRCE",
+  TRL:"TRL",TRAIL:"TRL", VIEW:"VIEW", WALK:"WALK", WAY:"WAY",
+};
+const DIRECTIONS = new Set(["N","S","E","W","NE","NW","SE","SW"]);
+const CITY_CODES = {
+  "COCONUT CREEK":"CK","COOPER CITY":"CY","CORAL SPRINGS":"CS",
+  "DANIA BEACH":"DN","DAVIE":"DV","DEERFIELD BEACH":"DB",
+  "FORT LAUDERDALE":"FL","FT LAUDERDALE":"FL","FT. LAUDERDALE":"FL",
+  "HALLANDALE BEACH":"HA","HALLANDALE":"HA","HILLSBORO BEACH":"HB",
+  "HOLLYWOOD":"HW","LAUDERDALE BY THE SEA":"LS","LAUDERDALE LAKES":"LL",
+  "LAUDERHILL":"LH","LAZY LAKE":"LZ","LIGHTHOUSE POINT":"LP",
+  "MARGATE":"MG","MIRAMAR":"MM","NORTH LAUDERDALE":"NL",
+  "OAKLAND PARK":"OP","PARKLAND":"PA","PEMBROKE PARK":"PK",
+  "PEMBROKE PINES":"PI","PLANTATION":"PL","POMPANO BEACH":"PB",
+  "POMPANO":"PB","SEA RANCH LAKES":"SL","SOUTHWEST RANCHES":"SW",
+  "SUNRISE":"SU","TAMARAC":"TM","UNINCORPORATED":"BC",
+  "WEST PARK":"WP","WESTON":"WS","WILTON MANORS":"WM",
+};
+
+// ---------- address parsing ----------
+function parseAddress(addr) {
+  const parts = addr.split(",").map(s => s.trim());
+  const street = parts[0] || "";
+  let cityCode = "";
+  for (const p of parts.slice(1)) {
+    const key = p.toUpperCase().replace(/\s+/g," ").trim();
+    if (CITY_CODES[key]) { cityCode = CITY_CODES[key]; break; }
+  }
+  const tokens = street.toUpperCase().split(/\s+/).filter(Boolean);
+  let number="", direction="", postDir="", stype="", unit="";
+
+  if (tokens.length && /^\d+[A-Z]?$/.test(tokens[0])) number = tokens.shift();
+  if (tokens.length && DIRECTIONS.has(tokens[0])) direction = tokens.shift();
+
+  if (tokens.length >= 2 && ["#","UNIT","APT","STE","SUITE"].includes(tokens[tokens.length-2])) {
+    unit = tokens.pop().replace(/^#/,""); tokens.pop();
+  } else if (tokens.length && tokens[tokens.length-1].startsWith("#")) {
+    unit = tokens.pop().replace(/^#/,"");
+  }
+  if (tokens.length >= 2 && DIRECTIONS.has(tokens[tokens.length-1])) postDir = tokens.pop();
+  if (tokens.length && STREET_TYPES[tokens[tokens.length-1]]) stype = STREET_TYPES[tokens.pop()];
+
+  let name = tokens.join(" ").trim();
+  name = name.replace(/\b(\d+)(ST|ND|RD|TH)\b/g, "$1");
+
+  return {
+    Situs_Street_Number: number,
+    Situs_Street_Direction: direction,
+    Situs_Street_Name: name,
+    Situs_Street_Type: stype,
+    Situs_Street_Post_Dir: postDir,
+    Situs_Unit_Number: unit,
+    Situs_City: cityCode,
+  };
+}
+
+// ---------- fetching ----------
+function proxied(url) {
+  return document.getElementById("proxy").value + encodeURIComponent(url);
+}
+async function fetchText(url) {
+  const r = await fetch(proxied(url));
+  if (!r.ok) throw new Error(`HTTP ${r.status} for ${url}`);
+  return await r.text();
+}
+async function postForm(url, data) {
+  const body = new URLSearchParams(data).toString();
+  const r = await fetch(proxied(url), {
+    method: "POST",
+    headers: {"Content-Type":"application/x-www-form-urlencoded"},
+    body
+  });
+  if (!r.ok) throw new Error(`HTTP ${r.status} for ${url}`);
+  return await r.text();
+}
+
+// ---------- search ----------
+async function searchAddress(addr) {
+  const fields = parseAddress(addr);
+  log(`  parsed: ${JSON.stringify(fields)}`);
+
+  const variants = [
+    {...fields},
+    {...fields, Situs_Street_Type:""},
+    {...fields, Situs_Street_Type:"", Situs_Street_Direction:""},
+  ];
+  const endpoints = [
+    ["POST", BASE + "/RecAddr.asp"],
+    ["GET",  BASE + "/RecAddr.asp"],
+    ["POST", BASE + "/RecSearch.asp"],
+    ["GET",  BASE + "/RecSearch.asp"],
+  ];
+  for (const v of variants) {
+    for (const [method, url] of endpoints) {
+      try {
+        let html;
+        if (method === "POST") {
+          html = await postForm(url, v);
+        } else {
+          const qs = new URLSearchParams(v).toString();
+          html = await fetchText(url + "?" + qs);
+        }
+        if (html.includes("URL_Folio=")) {
+          log(`  search hit: ${method} ${url}`);
+          return html;
+        }
+      } catch (e) { /* try next */ }
+    }
+  }
+  throw new Error("Search returned no folios. Check the parsed values above.");
+}
+
+function extractFoliosFromResults(html) {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const out = [], seen = new Set();
+  for (const a of doc.querySelectorAll("a[href]")) {
+    const m = a.getAttribute("href").match(/URL_Folio=([A-Z0-9]+)/i);
+    let cand = null;
+    if (m) cand = m[1].toUpperCase();
+    else {
+      const t = a.textContent.trim();
+      if (/^\d{6,}[A-Z0-9]*$/.test(t)) cand = t.toUpperCase();
+    }
+    if (cand && !cand.includes("-") && !seen.has(cand)) {
+      seen.add(cand); out.push(cand);
+    }
+  }
+  return out;
+}
+function findNextPageUrl(html) {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  for (const a of doc.querySelectorAll("a[href]")) {
+    if (a.textContent.toLowerCase().includes("next")) {
+      let href = a.getAttribute("href");
+      if (href.startsWith("http")) return href;
+      if (href.startsWith("/")) return BASE + href;
+      return BASE + "/" + href;
+    }
+  }
+  return null;
+}
+
+// ---------- detail parsing ----------
+function extractField(doc, label) {
+  const spans = doc.querySelectorAll("span.RedBodyCopyBold9");
+  let labelSpan = null;
+  for (const s of spans) {
+    if (s.textContent.trim().replace(/:$/,"").toLowerCase() === label.toLowerCase()) {
+      labelSpan = s; break;
+    }
+  }
+  if (!labelSpan) return "";
+  const labelTd = labelSpan.closest("td");
+  if (!labelTd) return "";
+  let valueTd = labelTd.nextElementSibling;
+  while (valueTd && valueTd.tagName !== "TD") valueTd = valueTd.nextElementSibling;
+  if (!valueTd) return "";
+
+  const SENT = "\u0000";
+  for (const br of valueTd.querySelectorAll("br")) br.replaceWith(SENT);
+  let text = valueTd.textContent;
+  text = text.replace(/\xa0/g, " ").replace(/\s+/g," ");
+  text = text.replace(new RegExp(` *${SENT} *`,"g"), "\n");
+  text = text.replace(/\n+/g,"\n").trim();
+  return text;
+}
+async function scrapeFolio(folio) {
+  const html = await fetchText(DETAIL(folio));
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  return {
+    Folio: folio,
+    "Property Address": extractField(doc, "Property Address"),
+    "Property Owner": extractField(doc, "Property Owner"),
+    "Mailing Address": extractField(doc, "Mailing Address"),
+    URL: DETAIL(folio),
+  };
+}
+
+// ---------- parallel scrape with limited concurrency ----------
+async function scrapeParallel(folios, concurrency, onResult) {
+  const results = new Array(folios.length);
+  let cursor = 0, done = 0;
+  async function worker() {
+    while (true) {
+      const i = cursor++;
+      if (i >= folios.length) return;
+      const folio = folios[i];
+      try {
+        const row = await scrapeFolio(folio);
+        results[i] = row;
+        done++;
+        onResult(done, folios.length, folio, row, null);
+      } catch (e) {
+        results[i] = {Folio: folio, "Property Address":"", "Property Owner":"",
+                     "Mailing Address":"", URL: DETAIL(folio)};
+        done++;
+        onResult(done, folios.length, folio, null, e);
+      }
+    }
+  }
+  await Promise.all(Array.from({length: concurrency}, worker));
+  return results;
+}
+
+// ---------- UI ----------
+const logEl = document.getElementById("log");
+function log(msg) {
+  logEl.textContent += "\n" + msg;
+  logEl.scrollTop = logEl.scrollHeight;
+}
+function clearLog() { logEl.textContent = "Ready."; }
+
+let lastRows = [];
+
+function renderTable(rows) {
+  const tbody = document.querySelector("#results tbody");
+  tbody.innerHTML = "";
+  for (const r of rows) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td>${r.Folio}</td>
+      <td>${escapeHtml(r["Property Address"])}</td>
+      <td>${escapeHtml(r["Property Owner"])}</td>
+      <td>${escapeHtml(r["Mailing Address"])}</td>
+      <td><a href="${r.URL}" target="_blank" rel="noopener">↗</a></td>`;
+    tbody.appendChild(tr);
+  }
+  document.getElementById("count").textContent = rows.length;
+  document.getElementById("resultsCard").style.display = rows.length ? "" : "none";
+}
+function escapeHtml(s){return (s||"").replace(/[&<>"]/g,
+  c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));}
+
+function toCSV(rows) {
+  const cols = ["Folio", ...FIELDS, "URL"];
+  const esc = v => {
+    v = (v ?? "").toString();
+    return /[",\n]/.test(v) ? `"${v.replace(/"/g,'""')}"` : v;
+  };
+  return [cols.join(","), ...rows.map(r => cols.map(c => esc(r[c])).join(","))].join("\n");
+}
+function downloadCSV() {
+  const csv = toCSV(lastRows);
+  const blob = new Blob([csv], {type:"text/csv;charset=utf-8"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "bcpa_results.csv";
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+async function run() {
+  const addr = document.getElementById("addr").value.trim();
+  if (!addr) { log("ERROR: enter an address"); return; }
+  const workers = Math.max(1, Math.min(20, +document.getElementById("workers").value || 8));
+
+  document.getElementById("go").disabled = true;
+  document.getElementById("dl").disabled = true;
+  clearLog();
+  log(`Searching BCPA for: ${addr}`);
+
+  try {
+    let html = await searchAddress(addr);
+    let folios = extractFoliosFromResults(html);
+    log(`  page 1: ${folios.length} folios`);
+    let page = 1;
+    while (true) {
+      const nxt = findNextPageUrl(html);
+      if (!nxt) break;
+      page++;
+      try { html = await fetchText(nxt); }
+      catch { break; }
+      const newFs = extractFoliosFromResults(html).filter(f => !folios.includes(f));
+      if (!newFs.length) break;
+      folios = folios.concat(newFs);
+      log(`  page ${page}: +${newFs.length} (total ${folios.length})`);
+    }
+    if (!folios.length) { log("ERROR: no folios found"); return; }
+
+    log(`\nScraping ${folios.length} properties with ${workers} parallel workers...`);
+    const t0 = performance.now();
+    const rows = await scrapeParallel(folios, workers, (done, total, folio, row, err) => {
+      const addr = row ? row["Property Address"].slice(0,55) : "";
+      log(`  [${done}/${total}] ${folio}  ${err ? "ERROR: "+err.message : addr}`);
+      if (done % 5 === 0 || done === total) renderTable(rows.filter(Boolean));
+    });
+    lastRows = rows;
+    renderTable(rows);
+    const dt = ((performance.now()-t0)/1000).toFixed(1);
+    log(`\nDone in ${dt}s.`);
+    document.getElementById("dl").disabled = false;
+  } catch (e) {
+    log(`ERROR: ${e.message}`);
+  } finally {
+    document.getElementById("go").disabled = false;
+  }
+}
+
+document.getElementById("go").addEventListener("click", run);
+document.getElementById("dl").addEventListener("click", downloadCSV);
+document.getElementById("clear").addEventListener("click", () => {
+  clearLog(); lastRows = [];
+  document.querySelector("#results tbody").innerHTML = "";
+  document.getElementById("resultsCard").style.display = "none";
+  document.getElementById("dl").disabled = true;
+});
+document.getElementById("addr").addEventListener("keydown", e => {
+  if (e.key === "Enter") run();
+});
+</script>
+</body>
+</html>
